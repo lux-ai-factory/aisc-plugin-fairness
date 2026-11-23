@@ -32,8 +32,7 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
         self.logger.info("Starting classification fairness evaluation")
 
         # Config setup
-        config = self.validate_config_form_data(config_data)
-        target_feature_name = config.target_feature
+        self.validate_config_form_data(config_data)
 
         # The datashape is a project component bound to the "datashape" input
         # (ADR 0009); the plugin no longer derives it from the dataset.
@@ -43,7 +42,20 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
             return {name: [] for name in self.METRIC_NAMES}
         features = datashape.features
 
-        column_feature_names, failure = check_features(features, config, self.logger)
+        # Target and date come from the datashape's per-feature roles, not
+        # from plugin config (ADR 0009).
+        target_feature = datashape.get_target_feature()
+        if target_feature is None:
+            self.logger.error(
+                "No target feature: mark one datashape feature with role 'target'"
+            )
+            return {name: [] for name in self.METRIC_NAMES}
+        date_feature = datashape.get_date_feature()
+        target_feature_name = target_feature.name
+
+        column_feature_names, failure = check_features(
+            features, target_feature, date_feature, self.logger
+        )
 
         if failure:
             return {name: [] for name in self.METRIC_NAMES}
@@ -106,9 +118,7 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
 
         # For each selected feature
         for column_feature_name in column_feature_names:
-            feature = next(
-                (f for f in features if f.name == column_feature_name), None
-            )
+            feature = next((f for f in features if f.name == column_feature_name), None)
             if feature is None:
                 continue
 
@@ -226,7 +236,7 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
     # ========================== Visualization ==========================
 
     def get_metric_visualizations(self, config_data: dict) -> list[MetricVisualization]:
-        config = self.validate_config_form_data(config_data)
+        self.validate_config_form_data(config_data)
 
         metric_visualizations: list[MetricVisualization] = []
 
@@ -247,9 +257,18 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
         # The feature list comes from the project datashape input (ADR 0009).
         datashape = self.get_input_datashape("datashape")
         features = datashape.features if datashape is not None else []
+        target_feature = (
+            datashape.get_target_feature() if datashape is not None else None
+        )
+        date_feature = datashape.get_date_feature() if datashape is not None else None
+        special_feature_names = {
+            feature.name
+            for feature in (target_feature, date_feature)
+            if feature is not None
+        }
 
         for feature in features:
-            if feature.name in [config.target_feature, config.date_feature]:
+            if feature.name in special_feature_names:
                 continue
 
             metric_visualization = MetricVisualization(

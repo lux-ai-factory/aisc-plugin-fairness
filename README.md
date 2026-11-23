@@ -37,7 +37,12 @@ plugin's `datashape` input (ADR 0009). The project derives it once from the
 dataset (Project Settings → AI System → *DataShape (from dataset)*); the plugin
 no longer derives it from the uploaded dataset.
 
-Feature checks operate on the datashape's semantic types:
-- A date feature is optional, and must have semantic type `datetime`.
-- A target feature must be specified and numeric. Only classification is supported.
+Feature checks operate on the datashape's semantic types and per-feature roles:
+- The target is the datashape feature whose role is `target`; it must be numeric.
+  Only classification is supported.
+- The date is the datashape feature whose role is `date`; it is optional and must
+  have semantic type `datetime`.
 - Input features cannot be `datetime`.
+
+Target and date are no longer plugin configuration fields; mark them in the
+project's AI System settings (the per-feature `Role` dropdown).

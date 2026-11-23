@@ -15,22 +15,20 @@ T = TypeVar("T", bound=_HasMetricNames)
 
 
 def check_features(
-    features: list[Feature], config, logger
+    features: list[Feature],
+    target_feature: Feature,
+    date_feature: Feature | None,
+    logger,
 ) -> tuple[list[str], bool]:
-    """Validates features against the project datashape.
+    """Validates the datashape features.
 
-    ``features`` is the datashape's feature list (ADR 0009). Returns
+    ``features`` is the datashape's feature list (ADR 0009). The target and
+    date are resolved from the datashape's feature roles by the caller. Returns
     ``(feature_names, failure_flag)``.
     """
 
     # Target must be a numeric feature.
-    target_feature_name = config.target_feature
-    target_feature = next(
-        (f for f in features if f.name == target_feature_name), None
-    )
-    if target_feature is None:
-        logger.error("Target feature not found in features list.")
-        return [], True
+    target_feature_name = target_feature.name
     if target_feature.semantic_type != "numeric":
         logger.error(
             "Target feature '%s' must be numeric, got '%s'.",
@@ -40,21 +38,14 @@ def check_features(
         return [], True
 
     # Date feature must be a datetime feature if specified.
-    date_feature_name = config.date_feature
-    if date_feature_name is not None:
-        date_feature = next(
-            (f for f in features if f.name == date_feature_name), None
+    date_feature_name = date_feature.name if date_feature is not None else None
+    if date_feature is not None and date_feature.semantic_type != "datetime":
+        logger.error(
+            "Date feature '%s' must be of type datetime, got '%s'.",
+            date_feature_name,
+            date_feature.semantic_type,
         )
-        if date_feature is None:
-            logger.error("Date feature not found in features list.")
-            return [], True
-        if date_feature.semantic_type != "datetime":
-            logger.error(
-                "Date feature '%s' must be of type datetime, got '%s'.",
-                date_feature_name,
-                date_feature.semantic_type,
-            )
-            return [], True
+        return [], True
 
     # Prepare features
     column_feature_names = []
