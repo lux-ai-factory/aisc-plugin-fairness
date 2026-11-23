@@ -1,8 +1,6 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from aisc_plugin_interface import BaseInputProvider
-
 if TYPE_CHECKING:
     import numpy as np
     import numpy.typing as npt
@@ -13,14 +11,6 @@ if TYPE_CHECKING:
 type Array = np.ndarray
 type ArrayLike = npt.ArrayLike | pd.DataFrame
 type FloatArray = npt.NDArray[np.float32]
-
-
-class OnnxInputProvider(BaseInputProvider):
-    def _read_data(self, file_content: bytes) -> "InferenceSession":
-        from onnxruntime import InferenceSession
-
-        session: InferenceSession = InferenceSession(file_content)
-        return session
 
 
 @dataclass(slots=True, frozen=True)

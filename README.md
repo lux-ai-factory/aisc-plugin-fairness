@@ -22,7 +22,6 @@ uv sync
 ```
 src/fairness_awareness/
 ├── __init__.py                    # Public exports
-├── data_input_provider.py         # CSV/Parquet data reader
 ├── model_input_provider.py        # ONNX model wrapper
 ├── utils.py                       # Shared utilities
 └── classification/

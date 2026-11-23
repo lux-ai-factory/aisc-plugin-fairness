@@ -11,20 +11,18 @@ from aisc_plugin_interface import (
 
 from .config_form import ConfigForm, FORM_UI_SCHEMA
 from ..utils import Feature, FeatureType
-from ..data_input_provider import DataFrameProvider
-from ..model_input_provider import OnnxInputProvider
 
 
 @evaluation_input(
     name="model",
     label="Model",
-    input_provider_class=OnnxInputProvider,
+    accepts=["onnx-session"],
     input_type=InputType.MODEL,
 )
 @evaluation_input(
     name="test-dataset",
     label="Test Dataset",
-    input_provider_class=DataFrameProvider,
+    accepts=["table"],
     input_type=InputType.DATASET,
 )
 class BaseClassificationFairnessPlugin(BaseEvaluationPlugin[ConfigForm]):
@@ -39,6 +37,8 @@ class BaseClassificationFairnessPlugin(BaseEvaluationPlugin[ConfigForm]):
         )
 
     def parse_config_from_dataset(self, file_content: bytes) -> dict | None:
+        import io
+
         import pandas as pd
 
         self.logger.info("Parsing config from dataset")
@@ -46,9 +46,22 @@ class BaseClassificationFairnessPlugin(BaseEvaluationPlugin[ConfigForm]):
         config: ConfigForm = ConfigForm(features=[])
 
         try:
-            input_provider = DataFrameProvider(file_content)
-            input_provider.get_data()
-            df: pd.DataFrame = input_provider.get_data()
+            if isinstance(file_content, pd.DataFrame):
+                df = file_content
+            else:
+                # The uploaded dataset format is unknown here, so mirror the
+                # slot's format support: try Parquet, then fall back to CSV.
+                stream = io.BytesIO(file_content)
+                try:
+                    df = pd.read_parquet(stream)
+                except Exception:
+                    stream.seek(0)
+                    try:
+                        df = pd.read_csv(stream)
+                    except Exception as e:
+                        raise ValueError(
+                            "File is neither a valid Parquet nor CSV."
+                        ) from e
         except Exception:
             self.logger.exception("Failed to load dataset for config parsing")
             raise
