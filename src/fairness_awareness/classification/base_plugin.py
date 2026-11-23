@@ -1,4 +1,3 @@
-import copy
 from abc import abstractmethod
 from typing import Any
 
@@ -10,7 +9,6 @@ from aisc_plugin_interface import (
 )
 
 from .config_form import ConfigForm, FORM_UI_SCHEMA
-from ..utils import Feature, FeatureType
 
 
 @evaluation_input(
@@ -25,6 +23,12 @@ from ..utils import Feature, FeatureType
     accepts=["table"],
     input_type=InputType.DATASET,
 )
+@evaluation_input(
+    name="datashape",
+    label="Data shape",
+    input_type=InputType.DATASHAPE,
+    required=True,
+)
 class BaseClassificationFairnessPlugin(BaseEvaluationPlugin[ConfigForm]):
     """Base class for fairness evaluation plugins."""
 
@@ -32,140 +36,11 @@ class BaseClassificationFairnessPlugin(BaseEvaluationPlugin[ConfigForm]):
 
     @property
     def feature_flags(self) -> PluginFeatureFlags:
+        # The project derives the datashape; the plugin no longer parses one
+        # from the uploaded dataset (ADR 0009).
         return PluginFeatureFlags(
-            can_parse_config_from_dataset=True,
+            can_parse_config_from_dataset=False,
         )
-
-    def parse_config_from_dataset(self, file_content: bytes) -> dict | None:
-        import io
-
-        import pandas as pd
-
-        self.logger.info("Parsing config from dataset")
-
-        config: ConfigForm = ConfigForm(features=[])
-
-        try:
-            if isinstance(file_content, pd.DataFrame):
-                df = file_content
-            else:
-                # The uploaded dataset format is unknown here, so mirror the
-                # slot's format support: try Parquet, then fall back to CSV.
-                stream = io.BytesIO(file_content)
-                try:
-                    df = pd.read_parquet(stream)
-                except Exception:
-                    stream.seek(0)
-                    try:
-                        df = pd.read_csv(stream)
-                    except Exception as e:
-                        raise ValueError(
-                            "File is neither a valid Parquet nor CSV."
-                        ) from e
-        except Exception:
-            self.logger.exception("Failed to load dataset for config parsing")
-            raise
-
-        if df.empty:
-            self.logger.warning("Dataset is empty, returning default config")
-            return config.model_dump()
-
-        self.logger.debug(
-            "Dataset loaded with %d rows and %d columns", len(df), len(df.columns)
-        )
-
-        for col_name in df.columns:
-            col_data = df[col_name]
-
-            feature_type = FeatureType.CATEGORICAL
-
-            # Check for Date
-            if pd.api.types.is_datetime64_any_dtype(col_data):
-                feature_type = FeatureType.DATE
-            elif pd.api.types.is_object_dtype(col_data):
-                temp = pd.to_datetime(col_data, errors="coerce")
-                if temp.isna().any():
-                    self.logger.warning(
-                        f"Attempted to parse {col_name} as a date, but failed."
-                    )
-                else:
-                    feature_type = FeatureType.DATE
-
-            # Check for Numeric
-            if feature_type != FeatureType.DATE:
-                if pd.api.types.is_integer_dtype(col_data):
-                    feature_type = FeatureType.INTEGER
-                elif pd.api.types.is_float_dtype(col_data):
-                    feature_type = FeatureType.FLOAT
-
-            # Get Min/Max for Numeric types
-            if feature_type in [FeatureType.INTEGER, FeatureType.FLOAT]:
-                col_min = float(col_data.min()) if not pd.isna(col_data.min()) else 0.0
-                col_max = float(col_data.max()) if not pd.isna(col_data.max()) else 0.0
-            else:
-                # For Categorical or Date, min/max usually aren't numeric ranges
-                col_min = 0.0
-                col_max = 0.0
-
-            feature: Feature = Feature(
-                name=col_name, min=col_min, max=col_max, type=feature_type
-            )
-            config.features.append(feature)
-
-        return config.model_dump()
-
-    def on_config_change(
-        self, form_data: ConfigForm | None
-    ) -> tuple[ConfigForm | None, dict, dict]:
-        config_schema, ui_schema = self.get_full_schema()
-        ui_schema = copy.deepcopy(ui_schema)
-
-        if form_data is None:
-            ui_schema["date_feature"] = {"ui:widget": "hidden"}
-            ui_schema["target_feature"] = {"ui:widget": "hidden"}
-            return None, config_schema, ui_schema
-
-        # Convert to dict for property access if needed
-        form_dict = (
-            form_data.model_dump() if isinstance(form_data, ConfigForm) else form_data
-        )
-
-        if (
-            "properties" in config_schema
-            and "date_feature" in config_schema["properties"]
-        ):
-            possible_date_features = [
-                f["name"]
-                for f in form_dict.get("features", [])
-                if f["type"] in (FeatureType.DATE)
-            ]
-            if possible_date_features:
-                possible_date_features.insert(0, "")
-                config_schema["properties"]["date_feature"]["enum"] = (
-                    possible_date_features
-                )
-            else:
-                ui_schema["date_feature"] = {"ui:widget": "hidden"}
-
-        if (
-            "properties" in config_schema
-            and "target_feature" in config_schema["properties"]
-        ):
-            possible_target_features = [
-                f["name"]
-                for f in form_dict.get("features", [])
-                if f["type"]
-                in (FeatureType.INTEGER, FeatureType.FLOAT, FeatureType.CATEGORICAL)
-            ]
-            if possible_target_features:
-                possible_target_features.insert(0, "")
-                config_schema["properties"]["target_feature"]["enum"] = (
-                    possible_target_features
-                )
-            else:
-                ui_schema["target_feature"] = {"ui:widget": "hidden"}
-
-        return form_data, config_schema, ui_schema
 
     @abstractmethod
     def evaluate(self, config_data: dict[str, Any]) -> dict[str, dict[str, Any]]:

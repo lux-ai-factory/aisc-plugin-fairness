@@ -2,7 +2,7 @@ from aisc_plugin_interface import metric, Measure, MetricVisualization, ChartTyp
 
 from .base_plugin import BaseClassificationFairnessPlugin
 from ..model_input_provider import OnnxModelSession
-from ..utils import check_features, FeatureType
+from ..utils import check_features
 
 
 class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
@@ -34,7 +34,16 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
         # Config setup
         config = self.validate_config_form_data(config_data)
         target_feature_name = config.target_feature
-        column_feature_names, failure = check_features(config, self.logger)
+
+        # The datashape is a project component bound to the "datashape" input
+        # (ADR 0009); the plugin no longer derives it from the dataset.
+        datashape = self.get_input_datashape("datashape")
+        if datashape is None:
+            self.logger.error("Datashape input is required")
+            return {name: [] for name in self.METRIC_NAMES}
+        features = datashape.features
+
+        column_feature_names, failure = check_features(features, config, self.logger)
 
         if failure:
             return {name: [] for name in self.METRIC_NAMES}
@@ -98,13 +107,13 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
         # For each selected feature
         for column_feature_name in column_feature_names:
             feature = next(
-                (f for f in config.features if f.name == column_feature_name), None
+                (f for f in features if f.name == column_feature_name), None
             )
             if feature is None:
                 continue
 
             unique_val_count = df_test[feature.name].nunique()
-            if feature.type == FeatureType.CATEGORICAL or unique_val_count < 4:
+            if feature.semantic_type == "categorical" or unique_val_count < 4:
                 groups = df_test[feature.name].astype(str)
             else:
                 try:
@@ -222,7 +231,7 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
         metric_visualizations: list[MetricVisualization] = []
 
         metric_visualization = MetricVisualization(
-            title=f"Baseline",
+            title="Baseline",
             chart_type=ChartType.RADAR,
             metrics=[
                 "accuracy",
@@ -235,7 +244,11 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
         )
         metric_visualizations.append(metric_visualization)
 
-        for feature in config.features:
+        # The feature list comes from the project datashape input (ADR 0009).
+        datashape = self.get_input_datashape("datashape")
+        features = datashape.features if datashape is not None else []
+
+        for feature in features:
             if feature.name in [config.target_feature, config.date_feature]:
                 continue
 

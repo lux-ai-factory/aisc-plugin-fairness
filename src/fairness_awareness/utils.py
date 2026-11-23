@@ -1,8 +1,6 @@
-import uuid
-from enum import Enum
 from typing import Protocol, TypeVar
 
-from pydantic import BaseModel, Field, field_serializer
+from aisc_plugin_interface import Feature
 
 
 class _HasMetricNames(Protocol):
@@ -13,51 +11,49 @@ class _HasMetricNames(Protocol):
 T = TypeVar("T", bound=_HasMetricNames)
 
 
-class FeatureType(str, Enum):
-    INTEGER = "Integer"
-    FLOAT = "Float"
-    CATEGORICAL = "Categorical"
-    DATE = "Date"
-
-
-class Feature(BaseModel):
-    pid: uuid.UUID = Field(default_factory=uuid.uuid4)
-    name: str = Field(...)
-    min: float = Field(...)
-    max: float = Field(...)
-    type: FeatureType = Field(...)
-    label_mapping: dict[str, str] | None = None
-
-    @field_serializer("pid")
-    def serialize_pid(self, pid: uuid.UUID | None) -> str | None:
-        return str(pid) if pid is not None else None
-
-
 # ==================== Data Utils ====================
 
 
-def check_features(config, logger) -> tuple[list[str], bool]:
-    """Validates features and returns (feature_names, failure_flag)."""
-    
-    # Target must be of type INTEGER
+def check_features(
+    features: list[Feature], config, logger
+) -> tuple[list[str], bool]:
+    """Validates features against the project datashape.
+
+    ``features`` is the datashape's feature list (ADR 0009). Returns
+    ``(feature_names, failure_flag)``.
+    """
+
+    # Target must be a numeric feature.
     target_feature_name = config.target_feature
-    target_feature = next((f for f in config.features if f.name == target_feature_name), None)
+    target_feature = next(
+        (f for f in features if f.name == target_feature_name), None
+    )
     if target_feature is None:
         logger.error("Target feature not found in features list.")
         return [], True
-    if target_feature.type != FeatureType.INTEGER:
-        logger.error("Target feature '%s' must be of type INTEGER.", target_feature_name)
+    if target_feature.semantic_type != "numeric":
+        logger.error(
+            "Target feature '%s' must be numeric, got '%s'.",
+            target_feature_name,
+            target_feature.semantic_type,
+        )
         return [], True
 
-    # Date feature must be of type DATE if specified
+    # Date feature must be a datetime feature if specified.
     date_feature_name = config.date_feature
     if date_feature_name is not None:
-        date_feature = next((f for f in config.features if f.name == date_feature_name), None)
+        date_feature = next(
+            (f for f in features if f.name == date_feature_name), None
+        )
         if date_feature is None:
             logger.error("Date feature not found in features list.")
             return [], True
-        if date_feature.type != FeatureType.DATE:
-            logger.error("Date feature '%s' must be of type DATE.", date_feature_name)
+        if date_feature.semantic_type != "datetime":
+            logger.error(
+                "Date feature '%s' must be of type datetime, got '%s'.",
+                date_feature_name,
+                date_feature.semantic_type,
+            )
             return [], True
 
     # Prepare features
@@ -65,19 +61,18 @@ def check_features(config, logger) -> tuple[list[str], bool]:
     failure = False
 
     # Verify feature types
-    for feature in config.features:
+    for feature in features:
         # Exclude target and date feature
         if feature.name in (target_feature_name, date_feature_name):
             continue
 
-        # Check input feature types
-        match feature.type:
-            case FeatureType.DATE:
-                logger.error(
-                    "Feature '%s' is of type DATE but is not marked as the date feature.",
-                    feature.name,
-                )
-                failure = True
+        # Input features cannot be datetimes
+        if feature.semantic_type == "datetime":
+            logger.error(
+                "Feature '%s' is a datetime but is not marked as the date feature.",
+                feature.name,
+            )
+            failure = True
 
         # Populate lists of features
         column_feature_names.append(feature.name)

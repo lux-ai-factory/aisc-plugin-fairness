@@ -32,7 +32,12 @@ src/fairness_awareness/
 
 ### Use
 
-Features must follow the following types:
-- A date feature is optional but not required, not used in the attack, and must be of type DATE.
-- A target feature must be specified and of type INTEGER. Only classification is supported.
-- Input features cannot be of type CATEGORICAL nor DATE.
+The feature list comes from a project **datashape** component, bound to the
+plugin's `datashape` input (ADR 0009). The project derives it once from the
+dataset (Project Settings → AI System → *DataShape (from dataset)*); the plugin
+no longer derives it from the uploaded dataset.
+
+Feature checks operate on the datashape's semantic types:
+- A date feature is optional, and must have semantic type `datetime`.
+- A target feature must be specified and numeric. Only classification is supported.
+- Input features cannot be `datetime`.
