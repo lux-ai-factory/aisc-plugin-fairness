@@ -11,6 +11,49 @@ class ClassificationFairnessPlugin(BaseClassificationFairnessPlugin):
     plugin_name = "Classification Fairness"
     ui_icon = "balance"
 
+    description = """
+    Checks whether a classifier performs evenly across groups. For every feature it
+    splits the test rows into groups (the distinct values of a categorical feature,
+    or quartile bins of a numeric one) and reports **Accuracy**, **F1**,
+    **Precision**, **Recall** and **MCC** per group, against the same metrics for
+    the whole (baseline) set.
+
+    ## What you need
+
+    | Slot | Bind an AI component |
+    | --- | --- |
+    | `model` | A **Model** component, ONNX file (the `onnx` adapter yields an `onnx-session`). |
+    | `test-dataset` | A **Dataset** component with labelled test rows (table adapter, e.g. `csv`). |
+    | `datashape` | The project's **Data Shape**, derived from a dataset; mark each feature's **Role** and **Type** in AI System settings. |
+
+    ## Set up
+
+    1. Under *Project settings → AI System*, add the **Model** (ONNX file) and
+       **Dataset** (format `csv`) components, plus a **Data Shape** derived from the
+       dataset.
+    2. In the Data Shape, set each feature's **Role** (`feature`, `target`, `date`,
+       `ignore`) and **Type**. Mark exactly one **target** role; a **date** role is
+       optional.
+    3. No project settings or secrets are required under *Settings → Configuration
+       data*.
+    4. Start the evaluation and bind the model to `model`, the dataset to
+       `test-dataset` and the Data Shape to `datashape`.
+
+    ## Config
+
+    This plugin has no configurable fields: the target, date and feature list all
+    come from the Data Shape.
+
+    ## Notes
+
+    - A `datashape` input is required and exactly one feature must be marked with
+      the **target** role.
+    - The target must be numeric.
+    - A **date** role is optional; when present it must be a datetime feature.
+    - A datetime feature that is not marked as the `date` role is rejected.
+    - Every other feature is treated as a potential protected group.
+    """
+
     METRIC_NAMES = ["accuracy", "f1", "precision", "recall", "mcc"]
 
     # ========================== Evaluation ==========================
