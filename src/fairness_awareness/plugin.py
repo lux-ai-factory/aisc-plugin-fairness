@@ -3,7 +3,9 @@ from typing import cast
 
 from aisc_plugin_interface import (
     BaseEvaluationPlugin,
+    ChartType,
     InputType,
+    MetricVisualization,
     PluginFeatureFlags,
     evaluation_input,
 )
@@ -102,3 +104,44 @@ class ClassificationFairnessPlugin(BaseEvaluationPlugin[ConfigForm]):
         return evaluate_windows(
             dataset, y_true, y_pred, n_classes, sensitive_features, progress_windows
         )
+
+    def get_metric_visualizations(self, config_data: dict) -> list[MetricVisualization]:
+        windowed = bool(config_data.get("frequency") and config_data.get("window_size"))
+        chart_type = ChartType.LINE if windowed else ChartType.BARS
+        description = "Each point marks the start of an analysis window." if windowed else None
+        display_titles = {
+            "disparity_f1": "F1-Score",
+            "disparity_mcc": "MCC",
+            "disparity_fnr": "FNR",
+            "disparity_fpr": "FPR",
+        }
+        group_layout = (
+            {"facet_by_dimension": ["feature"]}
+            if "facet_by_dimension" in MetricVisualization.model_fields
+            else {"group_by_dimensions": ["feature"]}
+        )
+        return [
+            MetricVisualization.model_validate(
+                dict(
+                    chart_type=chart_type,
+                    title=f"Fairness by Group - {name}",
+                    description=description,
+                    metrics=[name],
+                    metric_label_dimension="group",
+                    **group_layout,
+                )
+            )
+            for name in PER_GROUP_METRICS
+        ] + [
+            MetricVisualization(
+                chart_type=chart_type,
+                title="Disparity "
+                + display_titles.get(
+                    name, name.removeprefix("disparity_").replace("_", " ").title()
+                ),
+                description=description,
+                metrics=[name],
+                metric_label_dimension="feature",
+            )
+            for name in DISPARITY_METRIC_NAMES
+        ]

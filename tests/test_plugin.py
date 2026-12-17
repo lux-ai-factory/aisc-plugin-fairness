@@ -4,7 +4,7 @@ import generate_files
 import numpy as np
 import pandas as pd
 import pytest
-from aisc_plugin_interface import DataShape, MetricDirection
+from aisc_plugin_interface import ChartType, DataShape, MetricDirection, MetricVisualization
 
 from fairness_awareness.classification.plugin import ClassificationFairnessPlugin
 from fairness_awareness.config import ConfigForm
@@ -73,6 +73,41 @@ def test_large_measurement_payload_includes_all_windows(plugin):
     assert {measure.time for measure in measures} == {date for date, _ in windows}
     payload = {"0" * 36: [measure.model_dump(mode="json") for measure in measures]}
     assert len(json.dumps(payload).encode()) > 2_500_000
+
+
+@pytest.mark.parametrize(
+    ("config", "chart_type"),
+    [({}, ChartType.BARS), ({"frequency": "7D", "window_size": "14 days"}, ChartType.LINE)],
+)
+@pytest.mark.parametrize("supports_facets", [False, True])
+def test_metric_visualizations(plugin, config, chart_type, supports_facets, monkeypatch):
+    class FacetedVisualization(MetricVisualization):
+        facet_by_dimension: list[str] | None = None
+
+    if supports_facets:
+        monkeypatch.setattr("fairness_awareness.plugin.MetricVisualization", FacetedVisualization)
+
+    charts = plugin.get_metric_visualizations(config)
+    assert len(charts) == 17
+    metric_charts = {chart.metrics[0]: chart for chart in charts}
+    assert set(metric_charts) == GROUP_METRICS | DISPARITIES
+    titles = {name: chart.title for name, chart in metric_charts.items()}
+    assert titles["disparity_f1"] == "Disparity F1-Score"
+    assert titles["disparity_mcc"] == "Disparity MCC"
+    assert titles["disparity_fnr"] == "Disparity FNR"
+    assert titles["disparity_fpr"] == "Disparity FPR"
+    for name, chart in metric_charts.items():
+        assert chart.chart_type == chart_type
+        if name in GROUP_METRICS:
+            assert chart.metric_label_dimension == "group"
+            if supports_facets:
+                assert chart.model_dump()["facet_by_dimension"] == ["feature"]
+                assert chart.group_by_dimensions is None
+            else:
+                assert chart.group_by_dimensions == ["feature"]
+        else:
+            assert chart.metric_label_dimension == "feature"
+            assert chart.title is not None and chart.title.startswith("Disparity ")
 
 
 def test_evaluate_requires_datashape(plugin):
