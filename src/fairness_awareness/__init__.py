@@ -1,4 +1,4 @@
-from .classification.plugin import ClassificationFairnessPlugin
+from .plugin import ClassificationFairnessPlugin
 
 __all__ = [
     "ClassificationFairnessPlugin",

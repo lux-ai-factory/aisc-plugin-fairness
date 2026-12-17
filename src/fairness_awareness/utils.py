@@ -1,129 +1,28 @@
-import uuid
-from enum import Enum
-from typing import TYPE_CHECKING, Protocol, TypeVar
+import re
+from collections.abc import Iterable
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Protocol
 
-from pydantic import BaseModel, Field, field_serializer
+from aisc_plugin_interface import Measure, MetricDirection, metric
+
+from .input_providers.onnx_provider import OnnxModelSession
 
 if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
     from numpy.typing import NDArray
+    from onnxruntime import InferenceSession
 
+    from .config import ConfigForm
 
-class _HasMetricNames(Protocol):
-    @classmethod
-    def metric_names(cls) -> list[str]: ...
-
-
-T = TypeVar("T", bound=_HasMetricNames)
-
-
-class FeatureType(str, Enum):
-    INTEGER = "Integer"
-    FLOAT = "Float"
-    CATEGORICAL = "Categorical"
-    DATE = "Date"
-
-
-class Feature(BaseModel):
-    pid: uuid.UUID = Field(default_factory=uuid.uuid4)
-    name: str = Field(...)
-    min: float = Field(...)
-    max: float = Field(...)
-    type: FeatureType = Field(...)
-    label_mapping: dict[str, str] | None = None
-
-    @field_serializer("pid")
-    def serialize_pid(self, pid: uuid.UUID | None) -> str | None:
-        return str(pid) if pid is not None else None
-
-
-# ==================== Data Utils ====================
-
-
-def check_features(config, logger) -> tuple[list[str], list[str], bool]:
-    """Validates features and returns (feature_names, interest_feature_names, failure_flag)."""
-    
-    # Target must be of type INTEGER or CATEGORICAL
-    target_feature_name = config.target_feature
-    target_feature = next((f for f in config.features if f.name == target_feature_name), None)
-    if target_feature is None:
-        logger.error("Target feature not found in features list.")
-        return ([], [], True)
-    if target_feature.type not in (FeatureType.INTEGER, FeatureType.CATEGORICAL):
-        logger.error("Target feature '%s' must be of type INTEGER or CATEGORICAL.", target_feature_name)
-        return ([], [], True)
-
-    # Date feature must be of type DATE if specified
-    date_feature_name = config.date_feature
-    if date_feature_name is not None:
-        date_feature = next((f for f in config.features if f.name == date_feature_name), None)
-        if date_feature is None:
-            logger.error("Date feature not found in features list.")
-            return ([], [], True)
-        if date_feature.type != FeatureType.DATE:
-            logger.error("Date feature '%s' must be of type DATE.", date_feature_name)
-            return ([], [], True)
-    
-    # Features of interest must be of type INTEGER or CATEGORICAL if specified
-    interest_feature_names = config.interest_features
-    if not interest_feature_names:
-        logger.error("At least one interest feature must be specified.")
-        return ([], [], True)
-    for feature_name in interest_feature_names:
-        feature = next((f for f in config.features if f.name == feature_name), None)
-        if feature is None:
-            logger.error("Interest feature '%s' not found in features list.", feature_name)
-            return ([], [], True)
-        if feature.type not in (FeatureType.INTEGER, FeatureType.CATEGORICAL):
-            logger.error(
-                "Interest feature '%s' must be of type INTEGER or CATEGORICAL.",
-                feature_name,
-            )
-            return ([], [], True)
-
-    # Prepare features
-    column_feature_names = []
-    failure = False
-
-    # Verify feature types
-    for feature in config.features:
-        # Exclude target and date feature
-        if feature.name in (target_feature_name, date_feature_name):
-            continue
-
-        # Check input feature types
-        match feature.type:
-            case FeatureType.DATE:
-                logger.error(
-                    "Feature '%s' is of type DATE but is not marked as the date feature.",
-                    feature.name,
-                )
-                failure = True
-
-        # Populate lists of features
-        column_feature_names.append(feature.name)
-
-    return (column_feature_names, interest_feature_names, failure)
-
-
-def parse_label_mappings(mappings_str: str | None) -> dict[str, dict[str, str]]:
-    """Parse a JSON string into {feature_name: {value_str: label_str}}."""
-    if not mappings_str:
-        return {}
-    import json
-
-    try:
-        data = json.loads(mappings_str)
-        if not isinstance(data, dict):
-            return {}
-        return {
-            feat: {str(k): str(v) for k, v in mapping.items()}
-            for feat, mapping in data.items()
-            if isinstance(mapping, dict)
-        }
-    except (json.JSONDecodeError, ValueError):
-        return {}
-
-
+PER_GROUP_METRICS = {
+    "Accuracy": "accuracy",
+    "Precision": "precision",
+    "Recall": "recall",
+    "F1-Score": "f1",
+    "MCC": "mcc",
+    "Count": "count",
+}
 GAP_METRICS = (
     "accuracy",
     "balanced_accuracy",
@@ -140,6 +39,126 @@ DISPARITY_METRIC_NAMES = (
     "disparity_disparate_impact",
     *(f"disparity_{name}" for name in GAP_METRICS),
 )
+type EvaluationOutput = dict[str, list[dict[str, Any]]]
+type DateWindow = tuple[datetime, NDArray[np.bool_]]
+
+
+class _HasMetricNames(Protocol):
+    @classmethod
+    def metric_names(cls) -> list[str]: ...
+
+
+def add_metrics[T: _HasMetricNames](cls: type[T]) -> type[T]:
+    for name in cls.metric_names():
+
+        @metric(name)
+        def export(self, evaluation_output: EvaluationOutput | None, _name=name) -> list[Measure]:
+            if evaluation_output is None:
+                return []
+            return [Measure(name=_name, **record) for record in evaluation_output.get(_name, [])]
+
+        setattr(cls, f"export_metric_{name}", export)
+    return cls
+
+
+def read_datashape(
+    payload: object,
+) -> tuple[str, str | None, list[str], dict[str, dict[str, str]]]:
+    """Read column roles and label mappings from a full or features-only Data Shape."""
+    if payload is None:
+        raise ValueError("The Data Shape input is required for evaluation.")
+
+    entries = payload.get("features") if isinstance(payload, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("The Data Shape input carries no features.")
+
+    features = [
+        item for item in entries if isinstance(item, dict) and isinstance(item.get("name"), str)
+    ]
+    targets = [item["name"] for item in features if item.get("role") == "target"]
+    if len(targets) != 1 or not targets[0]:
+        raise ValueError("The Data Shape must designate one target column.")
+
+    model_features = [item["name"] for item in features if item.get("role") == "feature"]
+    if not model_features:
+        raise ValueError("The Data Shape must designate the model input columns.")
+
+    date_column = next((item["name"] for item in features if item.get("role") == "date"), None)
+    sensitive_features = {}
+    for item in features:
+        if item.get("semantic_type") == "categorical" and item.get("role") not in (
+            "target",
+            "date",
+        ):
+            mapping = item.get("category_mapping")
+            sensitive_features[item["name"]] = (
+                {str(value): str(label) for value, label in mapping.items() if label is not None}
+                if isinstance(mapping, dict)
+                else {}
+            )
+
+    return targets[0], date_column, model_features, sensitive_features
+
+
+def prepare_windows(
+    dataset: "pd.DataFrame", date_column: str | None, config: "ConfigForm"
+) -> list[DateWindow]:
+    import numpy as np
+    import pandas as pd
+
+    if dataset.empty:
+        raise ValueError("The Test Dataset is empty.")
+
+    if date_column is not None and date_column not in dataset:
+        raise ValueError(f"The Test Dataset is missing the date column {date_column!r}.")
+    dates = pd.to_datetime(dataset[date_column]) if date_column is not None else None
+    last_date = dates.max() if dates is not None else None
+    if dates is None or not config.frequency or not config.window_size:
+        date = last_date.to_pydatetime() if isinstance(last_date, pd.Timestamp) else datetime.now()
+        return [(date, np.ones(len(dataset), dtype=bool))]
+
+    if not isinstance(last_date, pd.Timestamp):
+        raise ValueError("Time-windowed evaluation requires non-empty dates in the Test Dataset.")
+
+    duration = pd.Timedelta(config.window_size)
+    if pd.isna(duration) or duration <= pd.Timedelta(0):
+        raise ValueError("The analysis window size must be a positive duration.")
+
+    frequency = config.frequency
+    if re.fullmatch(r"\d*M", frequency):
+        # The golden UI uses the former pandas month-end spelling.
+        frequency += "E"
+
+    first_day = dates.min().normalize()
+    end_of_data = last_date.normalize() + pd.DateOffset(days=1)
+    windows = []
+    for start in pd.date_range(first_day, end_of_data, freq=frequency):
+        end = start + duration
+        if end > end_of_data:
+            break
+        mask = (dates >= start) & (dates < end)
+        if mask.any():
+            windows.append((start.to_pydatetime(), mask.to_numpy(dtype=bool)))
+
+    if not windows:
+        raise ValueError("No test samples fall within the configured analysis windows.")
+    return windows
+
+
+def predict_classes(
+    session: "InferenceSession",
+    dataset: "pd.DataFrame",
+    model_features: list[str],
+    target: str,
+) -> "tuple[NDArray, NDArray, int]":
+    import numpy as np
+
+    missing = [column for column in [*model_features, target] if column not in dataset]
+    if missing:
+        raise ValueError(f"The Test Dataset is missing columns: {', '.join(missing)}.")
+
+    probabilities = OnnxModelSession(session).predict_proba(dataset[model_features])
+    return dataset[target].to_numpy(), np.argmax(probabilities, axis=1), probabilities.shape[1]
 
 
 def classification_scores(y_true: "NDArray", y_pred: "NDArray") -> dict[str, float]:
@@ -224,3 +243,63 @@ def disparity_scores(
         values = [group[metric_name] for group in groups]
         disparities[f"disparity_{metric_name}"] = max(values) - min(values)
     return disparities
+
+
+def evaluate_windows(
+    dataset: "pd.DataFrame",
+    y_true: "NDArray",
+    y_pred: "NDArray",
+    n_classes: int,
+    sensitive_features: dict[str, dict[str, str]],
+    windows: Iterable[DateWindow],
+) -> EvaluationOutput:
+    """Score each analysis window in chronological order."""
+    import numpy as np
+
+    results: EvaluationOutput = {name: [] for name in (*PER_GROUP_METRICS, *DISPARITY_METRIC_NAMES)}
+    for date, window in windows:
+        batch = dataset.loc[window]
+        batch_true, batch_pred = y_true[window], y_pred[window]
+
+        for feature, labels in sensitive_features.items():
+            if feature not in batch:
+                continue
+
+            scores_by_group = []
+            distributions = []
+            values = batch[feature]
+            for value in values.dropna().unique():
+                mask = values.eq(value).to_numpy(dtype=bool, na_value=False)
+                predicted = batch_pred[mask]
+                scores = classification_scores(batch_true[mask], predicted)
+                scores_by_group.append(scores)
+                distributions.append(np.bincount(predicted, minlength=n_classes) / len(predicted))
+                group = labels.get(str(value), f"category={value}")
+                for name, key in PER_GROUP_METRICS.items():
+                    results[name].append(
+                        dict(
+                            score=scores[key],
+                            time=date,
+                            dimensions={"feature": feature, "group": group},
+                            direction=MetricDirection.NEUTRAL
+                            if key == "count"
+                            else MetricDirection.HIGHER_IS_BETTER,
+                        )
+                    )
+
+            if scores_by_group:
+                for name, score in disparity_scores(
+                    scores_by_group, distributions, n_classes
+                ).items():
+                    results[name].append(
+                        dict(
+                            score=score,
+                            time=date,
+                            dimensions={"feature": feature},
+                            direction=MetricDirection.HIGHER_IS_BETTER
+                            if name == "disparity_disparate_impact"
+                            else MetricDirection.LOWER_IS_BETTER,
+                        )
+                    )
+
+    return results
