@@ -1,8 +1,11 @@
 import uuid
 from enum import Enum
-from typing import Protocol, TypeVar
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from pydantic import BaseModel, Field, field_serializer
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 
 class _HasMetricNames(Protocol):
@@ -119,3 +122,105 @@ def parse_label_mappings(mappings_str: str | None) -> dict[str, dict[str, str]]:
         }
     except (json.JSONDecodeError, ValueError):
         return {}
+
+
+GAP_METRICS = (
+    "accuracy",
+    "balanced_accuracy",
+    "mcc",
+    "precision",
+    "f1",
+    "recall",
+    "specificity",
+    "fpr",
+    "fnr",
+)
+DISPARITY_METRIC_NAMES = (
+    "disparity_demographic_parity",
+    "disparity_disparate_impact",
+    *(f"disparity_{name}" for name in GAP_METRICS),
+)
+
+
+def classification_scores(y_true: "NDArray", y_pred: "NDArray") -> dict[str, float]:
+    import numpy as np
+    from sklearn.metrics import (
+        accuracy_score,
+        confusion_matrix,
+        f1_score,
+        matthews_corrcoef,
+        precision_score,
+        recall_score,
+    )
+
+    labels = np.union1d(y_true, y_pred)
+    if labels.size == 1:
+        # All rows are correctly classified, and MCC has zero variance.
+        confusion = np.array([[len(y_true)]])
+        mcc = 0.0
+    else:
+        confusion = confusion_matrix(y_true, y_pred, labels=labels)
+        mcc = float(matthews_corrcoef(y_true, y_pred))
+    true_positive = confusion.diagonal()
+    false_positive = confusion.sum(axis=0) - true_positive
+    actual_counts = confusion.sum(axis=1)
+    false_negative = actual_counts - true_positive
+    true_negative = confusion.sum() - true_positive - false_positive - false_negative
+
+    def mean_rate(numerator: "NDArray", denominator: "NDArray") -> float:
+        rates = np.divide(
+            numerator, denominator, out=np.zeros(len(numerator)), where=denominator > 0
+        )
+        return float(rates.mean())
+
+    negatives = true_negative + false_positive
+    observed = actual_counts > 0
+    return {
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+        "balanced_accuracy": mean_rate(true_positive[observed], actual_counts[observed]),
+        "mcc": (mcc + 1) / 2,
+        "precision": float(precision_score(y_true, y_pred, zero_division=0, average="weighted")),
+        "f1": float(f1_score(y_true, y_pred, zero_division=0, average="weighted")),
+        "recall": float(recall_score(y_true, y_pred, zero_division=0, average="weighted")),
+        "specificity": mean_rate(true_negative, negatives),
+        "fpr": mean_rate(false_positive, negatives),
+        "fnr": mean_rate(false_negative, actual_counts),
+        "count": float(len(y_true)),
+    }
+
+
+def disparity_scores(
+    groups: list[dict[str, float]], distributions: "list[NDArray]", n_classes: int
+) -> dict[str, float]:
+    import numpy as np
+
+    if len(groups) < 2:
+        return dict.fromkeys(DISPARITY_METRIC_NAMES, 0.0)
+
+    rates = np.stack(distributions)
+    if n_classes == 2:
+        positive_rates = rates[:, 1]
+        largest_rate = positive_rates.max()
+        smallest_rate = positive_rates.min()
+        demographic_parity = float(largest_rate - smallest_rate)
+        disparate_impact = float(smallest_rate / largest_rate) if largest_rate > 0 else 0.0
+    else:
+        largest_rates = rates.max(axis=0)
+        smallest_rates = rates.min(axis=0)
+        demographic_parity = float((largest_rates - smallest_rates).max())
+        ratios = np.divide(
+            smallest_rates,
+            largest_rates,
+            out=np.ones_like(largest_rates),
+            where=largest_rates > 0,
+        )
+        disparate_impact = float(ratios.min())
+
+    disparities = {
+        "disparity_demographic_parity": demographic_parity,
+        "disparity_disparate_impact": disparate_impact,
+    }
+    for metric_name in GAP_METRICS:
+        values = [group[metric_name] for group in groups]
+        disparities[f"disparity_{metric_name}"] = max(values) - min(values)
+    return disparities
